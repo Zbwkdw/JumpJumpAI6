@@ -68,6 +68,18 @@ class JumpOverlay(context: Context) : View(context) {
         }
         attached = false
     }
+    fun setPassThrough(pass: Boolean) {
+    val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+    val next = if (pass) (params.flags or flag) else (params.flags and flag.inv())
+    if (next == params.flags) return
+    params.flags = next
+    if (attached) {
+        try {
+            wm.updateViewLayout(this, params)
+        } catch (_: Exception) {
+        }
+    }
+    }
     fun setPlayer(p: Point2D?) {
     player = p
     invalidate()
