@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">跳一跳助手</string>
-    <string name="accessibility_description">跳一跳全自动跳跃辅助：识别距离并自动按压屏幕，支持按压系数自适应学习。</string>
-    <string name="notification_channel">跳一跳助手运行中</string>
-    <string name="notification_title">跳一跳助手</string>
-    <string name="notification_text">正在自动跳跃…</string>
+    <string name="app_name">系统手势辅助</string>
+    <string name="accessibility_service_label">系统手势辅助</string>
+    <string name="accessibility_description">系统辅助手势操作服务。</string>
+    <string name="notification_channel">辅助服务</string>
+    <string name="notification_title">系统辅助运行中</string>
+    <string name="notification_text">手势辅助已就绪</string>
 </resources>
