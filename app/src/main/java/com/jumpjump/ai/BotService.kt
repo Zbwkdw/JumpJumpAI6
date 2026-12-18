@@ -229,11 +229,13 @@ private fun handleJumpClick() {
     }
 
     val pressTime = learning.calculatePressTime(distance)
-    val ok = svc.press(screenWidth / 2f, screenHeight * 0.65f, pressTime)
-    if (!ok) {
-        broadcastStatus("手势派发失败")
-        return
-    }
+overlay?.setPassThrough(true)
+val ok = svc.press(screenWidth / 2f, screenHeight * 0.65f, pressTime)
+mainHandler.postDelayed({ overlay?.setPassThrough(false) }, pressTime + 200L)
+if (!ok) {
+    broadcastStatus("手势派发失败")
+    return
+}
 
     jumpCount++
     pendingStart = start
