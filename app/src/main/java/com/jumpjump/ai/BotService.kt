@@ -21,17 +21,19 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
-import kotlin.math.sqrt
+import kotlin.math.hypot
 
 class BotService : Service() {
 
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
+    private var overlay: JumpOverlay? = null
 
     private lateinit var learning: LearningEngine
     private val detector = ImageDetector()
@@ -45,11 +47,15 @@ class BotService : Service() {
     private var screenHeight = 0
     private var densityDpi = 0
 
+    private var player: Point2D? = null
     private var jumpCount = 0
-    private var lastPlayer: Point2D? = null
-    private var lastDistance = 0f
-    private var lastPressTime = 0L
-    private var nullCount = 0
+    private var lastJumpMsg = "—"
+
+    private var pendingStart: Point2D? = null
+    private var pendingTarget: Point2D? = null
+    private var pendingDistance = 0f
+    private var pendingPressTime = 0L
+    private var pendingAt = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -96,6 +102,13 @@ class BotService : Service() {
 private fun startBot(resultCode: Int, data: Intent) {
     if (running) return
     running = true
+    jumpCount = 0
+    pendingStart = null
+    pendingTarget = null
+    pendingDistance = 0f
+    pendingPressTime = 0L
+    pendingAt = 0L
+    player = null
 
     val metrics = DisplayMetrics()
     val wm = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -125,11 +138,22 @@ private fun startBot(resultCode: Int, data: Intent) {
         imageReader?.surface, null, null
     )
 
+    val ov = JumpOverlay(this)
+    ov.listener = object : JumpOverlay.Listener {
+        override fun onJump() {
+            handleJumpClick()
+        }
+    }
+    if (!ov.attach()) {
+        broadcastStatus("悬浮窗权限未开启，请去系统设置允许「显示在其他应用上层」")
+    }
+    overlay = ov
+
     workerThread = HandlerThread("JumpBotWorker").also { it.start() }
     workerHandler = Handler(workerThread!!.looper)
 
-    broadcastStatus("运行中，请切到跳一跳游戏")
-    workerHandler?.postDelayed({ loop() }, 2500)
+    broadcastStatus("运行中：拖箭头点目标平台，点右下「跳」")
+    workerHandler?.postDelayed({ loop() }, 1200)
 }
 private fun loop() {
     if (!running) return
@@ -138,83 +162,90 @@ private fun loop() {
         if (bitmap != null) {
             processFrame(bitmap)
             bitmap.recycle()
-        } else {
-            broadcastStatus("截屏失败，重试中…")
         }
     } catch (e: Exception) {
         Log.e(TAG, "loop error", e)
-        broadcastStatus("出错: ${e.message}")
     }
-    val delay = if (lastPressTime > 0) 2000L else 1000L
-    workerHandler?.postDelayed({ loop() }, delay)
+    workerHandler?.postDelayed({ loop() }, 450L)
 }
 
 private fun processFrame(bitmap: Bitmap) {
     learning.reload()
-    val player = detector.detectPlayer(bitmap)
+    val now = SystemClock.uptimeMillis()
 
-    val prev = lastPlayer
-    if (prev != null && lastDistance > 0f) {
-        if (player == null) {
-            learning.update(lastDistance, lastPressTime, LearningEngine.Outcome.UNKNOWN)
-            lastPlayer = null; lastDistance = 0f; lastPressTime = 0L
-            nullCount++
-            if (nullCount >= 5) {
-                broadcastStatus("连续识别失败，可能游戏结束，已停止")
-                stopBot()
+    // 1. 上一步跳跃动画结束，评估落点远近并学习
+    val pStart = pendingStart
+    val pTarget = pendingTarget
+    if (pStart != null && pTarget != null && pendingAt > 0L && now - pendingAt >= 1600L) {
+        val cur = detector.detectPlayer(bitmap)
+        if (cur != null) {
+            val moved = hypot(cur.x - pStart.x, cur.y - pStart.y)
+            val ratio = if (pendingDistance > 10f) moved / pendingDistance else 1f
+            val outcome = when {
+                ratio > 1.15f -> LearningEngine.Outcome.TOO_FAR
+                ratio < 0.85f -> LearningEngine.Outcome.TOO_NEAR
+                else -> LearningEngine.Outcome.GOOD
             }
-            return
+            Log.i(TAG, "评估 moved=${moved.toInt()} expect=${pendingDistance.toInt()} ratio=$ratio -> $outcome")
+            learning.update(pendingDistance, pendingPressTime, outcome)
+            lastJumpMsg = "落点比=${"%.2f".format(ratio)} 新系数=${"%.2f".format(learning.getFactor())}"
+        } else {
+            learning.update(pendingDistance, pendingPressTime, LearningEngine.Outcome.UNKNOWN)
+            lastJumpMsg = "跳后未识别到小鹿，未调整系数"
         }
-        val moved = hypot(player.x - prev.x, player.y - prev.y)
-        val ratio = moved / lastDistance
-        val outcome = when {
-            ratio > 1.15f -> LearningEngine.Outcome.TOO_FAR
-            ratio < 0.85f -> LearningEngine.Outcome.TOO_NEAR
-            else -> LearningEngine.Outcome.GOOD
-        }
-        Log.i(TAG, "评估 moved=${moved.toInt()} lastDist=${lastDistance.toInt()} ratio=$ratio $outcome")
-        learning.update(lastDistance, lastPressTime, outcome)
-        lastPlayer = null; lastDistance = 0f; lastPressTime = 0L
+        pendingStart = null
+        pendingTarget = null
+        pendingAt = 0L
+        broadcastStatus()
     }
 
-    if (player == null) {
-        nullCount++
-        if (nullCount >= 5) {
-            broadcastStatus("连续识别失败，可能游戏结束，已停止")
-            stopBot()
-            return
-        }
-        broadcastStatus("未识别到棋子，等待中…")
+    // 2. 实时识别小鹿脚底，刷新悬浮窗起点
+    val p = detector.detectPlayer(bitmap)
+    player = p
+    overlay?.setPlayer(p)
+}
+private fun handleJumpClick() {
+    val start = player
+    val target = overlay?.target
+    if (start == null) {
+        broadcastStatus("还没识别到小鹿，等画面稳定再点")
         return
     }
-    nullCount = 0
-
-    val platform = detector.detectPlatform(bitmap, player)
-    if (platform == null) {
-        broadcastStatus("未识别到下一平台，等待中…")
+    if (target == null) {
+        broadcastStatus("请先在画面上点一下目标平台中心")
         return
     }
-    val distance = hypot(platform.x - player.x, platform.y - player.y)
-    if (distance < 30f) return
 
-    val pressTime = learning.calculatePressTime(distance)
+    val distance = hypot(target.x - start.x, target.y - start.y)
+    if (distance < 40f) {
+        broadcastStatus("目标太近，重新拖箭头")
+        return
+    }
+
     val svc = AutoClickService.instance
     if (svc == null) {
         broadcastStatus("无障碍服务未开启")
         return
     }
+
+    val pressTime = learning.calculatePressTime(distance)
     val ok = svc.press(screenWidth / 2f, screenHeight * 0.65f, pressTime)
     if (!ok) {
         broadcastStatus("手势派发失败")
         return
     }
 
-    lastPlayer = player
-    lastDistance = distance
-    lastPressTime = pressTime
     jumpCount++
+    pendingStart = start
+    pendingTarget = target
+    pendingDistance = distance
+    pendingPressTime = pressTime
+    pendingAt = SystemClock.uptimeMillis()
+
+    overlay?.clearTarget()
 
     val msg = "跳跃 #$jumpCount 距离=${distance.toInt()}px 按压=${pressTime}ms 系数=${"%.2f".format(learning.getFactor())}"
+    lastJumpMsg = msg
     Log.i(TAG, msg)
     broadcastStatus(msg)
     updateNotification(msg)
@@ -258,6 +289,9 @@ private fun stopBot() {
     workerThread = null
     workerHandler = null
 
+    overlay?.detach()
+    overlay = null
+
     virtualDisplay?.release(); virtualDisplay = null
     imageReader?.close(); imageReader = null
     mediaProjection?.stop(); mediaProjection = null
@@ -270,60 +304,58 @@ private fun stopBot() {
 private fun broadcastStatus(extra: String? = null) {
     val intent = Intent(ACTION_STATUS).apply {
         setPackage(packageName)
-        putExtra(EXTRA_STATUS, extra ?: "运行中")
+        putExtra(EXTRA_STATUS, extra ?: "拖箭头点目标平台，点右下「跳」")
         putExtra(EXTRA_FACTOR, learning.getFactor())
         putExtra(EXTRA_JUMP_COUNT, jumpCount)
-        putExtra(EXTRA_LAST_JUMP, if (lastPressTime > 0)
-            "距离 ${lastDistance.toInt()}px / ${lastPressTime}ms" else "—")
+        putExtra(EXTRA_LAST_JUMP, lastJumpMsg)
         putExtra(EXTRA_RUNNING, running)
     }
     sendBroadcast(intent)
 }
-
 private fun createNotificationChannel() {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            getString(R.string.notification_channel),
-            NotificationManager.IMPORTANCE_LOW
-        )
-        getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(channel)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.notification_channel),
+                NotificationManager.IMPORTANCE_LOW
+            )
+            getSystemService(NotificationManager::class.java)
+                .createNotificationChannel(channel)
+        }
     }
-}
-private fun buildNotification(text: String): Notification {
-    val stopIntent = Intent(this, BotService::class.java).apply { action = ACTION_STOP }
-    val stopPi = PendingIntent.getService(
-        this, 0, stopIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    )
-    val openIntent = Intent(this, MainActivity::class.java)
-    val openPi = PendingIntent.getActivity(
-        this, 1, openIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    )
-    return NotificationCompat.Builder(this, CHANNEL_ID)
-        .setContentTitle(getString(R.string.notification_title))
-        .setContentText(text)
-        .setSmallIcon(R.drawable.ic_launcher)
-        .setContentIntent(openPi)
-        .addAction(0, "停止", stopPi)
-        .setOngoing(true)
-        .build()
-}
 
-private fun updateNotification(text: String) {
-    getSystemService(NotificationManager::class.java)
-        .notify(NOTIFICATION_ID, buildNotification(text))
-}
+    private fun buildNotification(text: String): Notification {
+        val stopIntent = Intent(this, BotService::class.java).apply { action = ACTION_STOP }
+        val stopPi = PendingIntent.getService(
+            this, 0, stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val openIntent = Intent(this, MainActivity::class.java)
+        val openPi = PendingIntent.getActivity(
+            this, 1, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(getString(R.string.notification_title))
+            .setContentText(text)
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setContentIntent(openPi)
+            .addAction(0, "停止", stopPi)
+            .setOngoing(true)
+            .build()
+    }
 
-private fun hypot(a: Float, b: Float): Float = sqrt(a * a + b * b)
+    private fun updateNotification(text: String) {
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, buildNotification(text))
+    }
 
-override fun onDestroy() {
-    stopBot()
-    super.onDestroy()
-}
-companion object {
+    override fun onDestroy() {
+        stopBot()
+        super.onDestroy()
+    }
+
+    companion object {
         private const val TAG = "JumpBot"
         const val CHANNEL_ID = "jump_bot"
         const val NOTIFICATION_ID = 1001
@@ -360,6 +392,4 @@ companion object {
         }
     }
 }
-
-
 
