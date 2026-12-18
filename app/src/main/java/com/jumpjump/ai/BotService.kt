@@ -205,20 +205,21 @@ private fun processFrame(bitmap: Bitmap) {
     overlay?.setPlayer(p)
 }
 private fun handleJumpClick() {
-    val start = player
-    val target = overlay?.target
-    if (start == null) {
-        broadcastStatus("还没识别到小鹿，等画面稳定再点")
+    val ov = overlay
+    if (ov == null) {
+        broadcastStatus("悬浮窗未就绪")
         return
     }
+    val start = ov.getStartPoint()
+    val target = ov.target
     if (target == null) {
-        broadcastStatus("请先在画面上点一下目标平台中心")
+        broadcastStatus("请先把青色准星拖到目标平台中心")
         return
     }
 
     val distance = hypot(target.x - start.x, target.y - start.y)
     if (distance < 40f) {
-        broadcastStatus("目标太近，重新拖箭头")
+        broadcastStatus("目标太近，重新拖准星")
         return
     }
 
@@ -229,13 +230,11 @@ private fun handleJumpClick() {
     }
 
     val pressTime = learning.calculatePressTime(distance)
-overlay?.setPassThrough(true)
-val ok = svc.press(screenWidth / 2f, screenHeight * 0.65f, pressTime)
-mainHandler.postDelayed({ overlay?.setPassThrough(false) }, pressTime + 200L)
-if (!ok) {
-    broadcastStatus("手势派发失败")
-    return
-}
+    val ok = svc.press(screenWidth / 2f, screenHeight * 0.65f, pressTime)
+    if (!ok) {
+        broadcastStatus("手势派发失败")
+        return
+    }
 
     jumpCount++
     pendingStart = start
@@ -244,7 +243,8 @@ if (!ok) {
     pendingPressTime = pressTime
     pendingAt = SystemClock.uptimeMillis()
 
-    overlay?.clearTarget()
+    ov.clearTarget()
+    ov.clearManualStart()
 
     val msg = "跳跃 #$jumpCount 距离=${distance.toInt()}px 按压=${pressTime}ms 系数=${"%.2f".format(learning.getFactor())}"
     lastJumpMsg = msg
