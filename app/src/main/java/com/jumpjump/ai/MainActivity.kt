@@ -1,11 +1,10 @@
 package com.jumpjump.ai
 
-import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -26,11 +25,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvFactorValue: TextView
     private lateinit var btnStart: Button
     private lateinit var btnStop: Button
-
+    private lateinit var btnOverlay: Button
     private lateinit var learning: LearningEngine
-    private var projectionResultCode: Int = 0
-    private var projectionData: Intent? = null
-    private var hasCapturePermission = false
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -46,42 +42,50 @@ class MainActivity : AppCompatActivity() {
             tvFactorValue.text = "%.2f".format(factor)
             tvJumpCount.text = "已跳跃：$count 次"
             tvLastJump.text = "上次跳跃：$last"
-
             btnStart.isEnabled = !running
             btnStop.isEnabled = running
         }
     }
+
     override fun onCreate(savedInstanceState: Bundle?) {
-    super.onCreate(savedInstanceState)
-    setContentView(R.layout.activity_main)
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
 
-    learning = LearningEngine(this)
+        learning = LearningEngine(this)
 
-    tvStatus = findViewById(R.id.tvStatus)
-    tvFactor = findViewById(R.id.tvFactor)
-    tvLastJump = findViewById(R.id.tvLastJump)
-    tvJumpCount = findViewById(R.id.tvJumpCount)
-    tvAccessibilityStatus = findViewById(R.id.tvAccessibilityStatus)
-    tvCaptureStatus = findViewById(R.id.tvCaptureStatus)
-    tvFactorValue = findViewById(R.id.tvFactorValue)
-    btnStart = findViewById(R.id.btnStart)
-    btnStop = findViewById(R.id.btnStop)
+        tvStatus = findViewById(R.id.tvStatus)
+        tvFactor = findViewById(R.id.tvFactor)
+        tvLastJump = findViewById(R.id.tvLastJump)
+        tvJumpCount = findViewById(R.id.tvJumpCount)
+        tvAccessibilityStatus = findViewById(R.id.tvAccessibilityStatus)
+        tvCaptureStatus = findViewById(R.id.tvCaptureStatus)
+        tvFactorValue = findViewById(R.id.tvFactorValue)
+        btnStart = findViewById(R.id.btnStart)
+        btnStop = findViewById(R.id.btnStop)
+        btnOverlay = findViewById(R.id.btnScreenCapture)
 
-    tvFactorValue.text = "%.2f".format(learning.getFactor())
-    tvFactor.text = "按压系数：${"%.2f".format(learning.getFactor())}"
-
-    findViewById<Button>(R.id.btnAccessibility).setOnClickListener {
+        btnOverlay.text = "开启悬浮窗权限（必须）"
+        tvFactorValue.text = "%.2f".format(learning.getFactor())
+        tvFactor.text = "按压系数：${"%.2f".format(learning.getFactor())}"
+        findViewById<Button>(R.id.btnAccessibility).setOnClickListener {
         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     }
-    findViewById<Button>(R.id.btnScreenCapture).setOnClickListener {
-        requestScreenCapture()
+
+    btnOverlay.setOnClickListener {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            val i = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(i)
+        } else {
+            Toast.makeText(this, "悬浮窗权限已开启", Toast.LENGTH_SHORT).show()
+        }
     }
-    findViewById<Button>(R.id.btnFactorDown).setOnClickListener {
-        adjustFactor(-0.05f)
-    }
-    findViewById<Button>(R.id.btnFactorUp).setOnClickListener {
-        adjustFactor(0.05f)
-    }
+
+    findViewById<Button>(R.id.btnFactorDown).setOnClickListener { adjustFactor(-0.05f) }
+    findViewById<Button>(R.id.btnFactorUp).setOnClickListener { adjustFactor(0.05f) }
+
     btnStart.setOnClickListener { startBot() }
     btnStop.setOnClickListener {
         BotService.stop(this)
@@ -89,6 +93,7 @@ class MainActivity : AppCompatActivity() {
         btnStop.isEnabled = false
         tvStatus.text = "状态：已停止"
     }
+
     findViewById<Button>(R.id.btnTestPress).setOnClickListener {
         val svc = AutoClickService.instance
         if (svc == null) {
@@ -114,57 +119,45 @@ class MainActivity : AppCompatActivity() {
     }
     }
     override fun onResume() {
-    super.onResume()
-    refreshAccessibilityStatus()
-}
-
-override fun onDestroy() {
-    try { unregisterReceiver(statusReceiver) } catch (_: Exception) {}
-    super.onDestroy()
-}
-
-private fun refreshAccessibilityStatus() {
-    val enabled = AutoClickService.isEnabled()
-    if (enabled) {
-        tvAccessibilityStatus.text = "无障碍：已开启 ✓"
-        tvAccessibilityStatus.setTextColor(0xFF27AE60.toInt())
-    } else {
-        tvAccessibilityStatus.text = "无障碍：未开启（请在设置中找到「跳一跳助手」并打开）"
-        tvAccessibilityStatus.setTextColor(0xFFE74C3C.toInt())
-    }
-}
-
-private fun adjustFactor(delta: Float) {
-    learning.reload()
-    val next = (learning.getFactor() + delta).coerceIn(0.5f, 2.8f)
-    val rounded = (next * 100).roundToInt() / 100f
-    learning.setFactor(rounded)
-    tvFactorValue.text = "%.2f".format(rounded)
-    tvFactor.text = "按压系数：${"%.2f".format(rounded)}"
-}
-private fun requestScreenCapture() {
-        val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        startActivityForResult(mpm.createScreenCaptureIntent(), REQUEST_MEDIA_PROJECTION)
+        super.onResume()
+        refreshAccessibilityStatus()
+        refreshOverlayStatus()
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_MEDIA_PROJECTION) {
-            if (resultCode == Activity.RESULT_OK && data != null) {
-                projectionResultCode = resultCode
-                projectionData = data
-                hasCapturePermission = true
-                tvCaptureStatus.text = "截屏权限：已授予 ✓"
-                tvCaptureStatus.setTextColor(0xFF27AE60.toInt())
-                Toast.makeText(this, "屏幕捕获权限已获取", Toast.LENGTH_SHORT).show()
-            } else {
-                hasCapturePermission = false
-                tvCaptureStatus.text = "截屏权限：未授予"
-                tvCaptureStatus.setTextColor(0xFFE74C3C.toInt())
-                Toast.makeText(this, "需要屏幕捕获权限才能识别画面", Toast.LENGTH_SHORT).show()
-            }
+    override fun onDestroy() {
+        try { unregisterReceiver(statusReceiver) } catch (_: Exception) {}
+        super.onDestroy()
+    }
+
+    private fun refreshAccessibilityStatus() {
+        val enabled = AutoClickService.isEnabled()
+        if (enabled) {
+            tvAccessibilityStatus.text = "无障碍：已开启 ✓"
+            tvAccessibilityStatus.setTextColor(0xFF27AE60.toInt())
+        } else {
+            tvAccessibilityStatus.text = "无障碍：未开启（请在设置中找到「系统手势辅助」并打开）"
+            tvAccessibilityStatus.setTextColor(0xFFE74C3C.toInt())
         }
+    }
+
+    private fun refreshOverlayStatus() {
+        val can = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+        if (can) {
+            tvCaptureStatus.text = "悬浮窗权限：已授予 ✓"
+            tvCaptureStatus.setTextColor(0xFF27AE60.toInt())
+        } else {
+            tvCaptureStatus.text = "悬浮窗权限：未授予（需允许显示在其他应用上层）"
+            tvCaptureStatus.setTextColor(0xFFE74C3C.toInt())
+        }
+    }
+
+    private fun adjustFactor(delta: Float) {
+        learning.reload()
+        val next = (learning.getFactor() + delta).coerceIn(0.5f, 2.8f)
+        val rounded = (next * 100).roundToInt() / 100f
+        learning.setFactor(rounded)
+        tvFactorValue.text = "%.2f".format(rounded)
+        tvFactor.text = "按压系数：${"%.2f".format(rounded)}"
     }
 
     private fun startBot() {
@@ -172,22 +165,13 @@ private fun requestScreenCapture() {
             Toast.makeText(this, "请先开启无障碍服务", Toast.LENGTH_LONG).show()
             return
         }
-        if (!hasCapturePermission || projectionData == null) {
-            Toast.makeText(this, "请先申请屏幕捕获权限", Toast.LENGTH_LONG).show()
-            requestScreenCapture()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "请先开启悬浮窗权限", Toast.LENGTH_LONG).show()
             return
         }
-        BotService.start(this, projectionResultCode, projectionData!!)
+        BotService.start(this)
         btnStart.isEnabled = false
         btnStop.isEnabled = true
-        tvStatus.text = "状态：启动中，请切到跳一跳…"
-        Toast.makeText(this, "已启动，请切换到微信跳一跳游戏画面", Toast.LENGTH_LONG).show()
-    }
-
-    companion object {
-        private const val REQUEST_MEDIA_PROJECTION = 1001
+        tvStatus.text = "状态：启动中，请切到游戏…"
     }
 }
-
-    
-    
